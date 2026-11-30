@@ -15,22 +15,39 @@ pub fn read_table<T: hdf5::H5Type>(filename: &str, dataset : &str) -> hdf5::Resu
 
 /// Iterator over rows in a one-dimensional HDF5 table dataset.
 ///
-/// Created by [`iter_table`]. The iterator keeps the file open for as long as
-/// iteration continues.
+/// Created by [`iter_table`]. The iterator keeps the file open and buffers one
+/// batch of rows at a time.
 #[derive(Debug)]
 pub struct Hdf5TableIter<T> {
     _file: hdf5::File, // keep file alive
     dataset: hdf5::Dataset,
     index: usize,
     len: usize,
-    _inner_type: PhantomData<T>,
+    batch_rows: usize,
+    batch: std::vec::IntoIter<T>,
+    retry_until: usize,
 }
 
 /// Iterate over a one-dimensional table dataset row by row.
 ///
 /// The dataset must have shape `(n_rows,)`. Multidimensional datasets and
-/// scalar datasets are rejected.
-pub fn iter_table<T: hdf5::H5Type>(filename: &str, dataset: &str) -> hdf5::Result<Hdf5TableIter<T>> {
+/// scalar datasets are rejected. `batch_rows` is the maximum number of rows
+/// read per batch and must be greater than zero.
+///
+/// Rows are read in batches and yielded in dataset order. If a batch read
+/// fails, its rows are retried individually so read errors are yielded at
+/// their corresponding row positions.
+pub fn iter_table<T: hdf5::H5Type>(
+    filename: &str,
+    dataset: &str,
+    batch_rows: usize,
+) -> hdf5::Result<Hdf5TableIter<T>> {
+    if batch_rows == 0 {
+        return Err(hdf5::Error::Internal(
+            "iter_table: batch_rows must be greater than zero".to_owned(),
+        ));
+    }
+
     let file    = hdf5::File::open(filename)?;
     let dataset = file.dataset(dataset)?;
     let shape   = dataset.shape();
@@ -40,25 +57,47 @@ pub fn iter_table<T: hdf5::H5Type>(filename: &str, dataset: &str) -> hdf5::Resul
         return Err(hdf5::Error::Internal(msg));
     }
 
-    Ok(Hdf5TableIter{_file: file, dataset, index:0, len: shape[0], _inner_type: PhantomData})
+    Ok(Hdf5TableIter {
+        _file: file,
+        dataset,
+        index: 0,
+        len: shape[0],
+        batch_rows,
+        batch: Default::default(),
+        retry_until: 0,
+    })
 }
 
 impl<T> Iterator for Hdf5TableIter<T> where T: hdf5::H5Type {
     type Item = hdf5::Result<T>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.index == self.len { return None; }
+        if let Some(row) = self.batch.next() { return Some(Ok(row)); }
 
-        let entry = self.dataset
-                        .read_slice_1d::<T,_>(s![self.index..self.index + 1])
-                        .and_then(|data| data.into_iter()
-                                             .next()
-                                             .ok_or_else(|| {
-                                                 let msg = "iter_table: one-row slice returned no rows".to_owned();
-                                                 hdf5::Error::Internal(msg)
-                                             }));
-        self.index += 1;
-        Some(entry)
+        self.batch = Default::default();
+        let start  = self.index;
+        if start == self.len { return None; }
+
+        let batch_rows = if start < self.retry_until {
+            1
+        } else {
+            self.batch_rows.min(self.len - start)
+        };
+        let mut end = start + batch_rows;
+        let mut rows = self.dataset.read_slice_1d::<T, _>(s![start..end]);
+        if rows.is_err() && batch_rows > 1 {
+            self.retry_until = end;
+            end = start + 1;
+            rows = self.dataset.read_slice_1d::<T, _>(s![start..end]);
+        }
+
+        self.index = end;
+        Some(rows.and_then(|rows| {
+            self.batch = rows.into_raw_vec_and_offset().0.into_iter();
+            self.batch.next().ok_or_else(|| {
+                hdf5::Error::Internal("iter_table: selected slice returned no rows".to_owned())
+            })
+        }))
     }
 }
 
@@ -184,9 +223,13 @@ mod tests {
         assert_float_eq!(read[2].x, 3.14, ulps<=2);
     }
 
-    #[test]
-    fn iter_table_custom() {
-        let mut iter = iter_table::<DummyData>("data/table_and_array.h5", "/group/table").unwrap();
+    #[rstest::rstest]
+    #[case(1)]
+    #[case(2)]
+    #[case(usize::MAX)]
+    fn iter_table_custom(#[case] batch_rows: usize) {
+        let mut iter = iter_table::<DummyData>("data/table_and_array.h5", "/group/table", batch_rows)
+            .unwrap();
 
         let first  = iter.next().unwrap().unwrap();
         let second = iter.next().unwrap().unwrap();
@@ -203,6 +246,65 @@ mod tests {
     }
 
     #[test]
+    fn iter_table_reads_full_batches_and_a_partial_tail_in_order() {
+        let (_dir, filename) = crate::utils::tempfile("iter_table_batches");
+        let file = hdf5::File::create(&filename).unwrap();
+        let batch_rows = 5;
+        let full_rows = 2 * batch_rows;
+        let rows: Vec<usize> = (0..full_rows + 3).collect();
+        file.new_dataset_builder().with_data(&rows).create("/rows").unwrap();
+
+        let mut iter = iter_table::<usize>(&filename, "/rows", batch_rows).unwrap();
+        assert!(iter.batch.as_slice().is_empty());
+        assert_eq!(iter.next().unwrap().unwrap(), rows[0]);
+        assert_eq!(iter.batch.len(), batch_rows - 1);
+
+        for &row in &rows[1..full_rows] {
+            assert_eq!(iter.next().unwrap().unwrap(), row);
+        }
+        assert_eq!(iter.next().unwrap().unwrap(), rows[full_rows]);
+        assert_eq!(iter.batch.len(), 2);
+        assert_eq!(iter.collect::<hdf5::Result<Vec<_>>>().unwrap(), rows[full_rows + 1..]);
+    }
+
+    #[test]
+    fn iter_table_rejects_zero_batch_rows() {
+        let err = iter_table::<DummyData>("data/table_and_array.h5", "/group/table", 0)
+            .unwrap_err();
+
+        assert!(matches!(err, hdf5::Error::Internal(_)));
+        assert!(err.to_string().contains("batch_rows must be greater than zero"));
+    }
+
+    #[test]
+    fn iter_table_empty_dataset() {
+        let (_dir, filename) = crate::utils::tempfile("iter_table_empty_dataset");
+        let file = hdf5::File::create(&filename).unwrap();
+        file.new_dataset::<i32>().shape([0]).create("/rows").unwrap();
+
+        let mut iter = iter_table::<i32>(&filename, "/rows", 5).unwrap();
+        assert!(iter.next().is_none());
+        assert!(iter.next().is_none());
+    }
+
+    #[test]
+    fn iter_table_yields_readable_rows_and_errors_after_failed_batch() {
+        let (_dir, filename) = crate::utils::tempfile("iter_table_failed_batch");
+        let file = hdf5::File::create(&filename).unwrap();
+        let dataset = file.new_dataset::<i32>().shape((4..,)).create("/rows").unwrap();
+        dataset.write(&[10, 20, 30, 40]).unwrap();
+
+        let mut iter = iter_table::<i32>(&filename, "/rows", 4).unwrap();
+        dataset.resize([2]).unwrap();
+
+        assert_eq!(iter.next().unwrap().unwrap(), 10);
+        assert_eq!(iter.next().unwrap().unwrap(), 20);
+        assert!(iter.next().unwrap().is_err());
+        assert!(iter.next().unwrap().is_err());
+        assert!(iter.next().is_none());
+    }
+
+    #[test]
     fn iter_table_rejects_multidimensional_dataset() {
         let (_dir, filename) = crate::utils::tempfile("iter_table_rejects_multidimensional_dataset");
         let file             = hdf5::File::create(&filename).unwrap();
@@ -211,7 +313,7 @@ mod tests {
             .create("/array")
             .unwrap();
 
-        let out = iter_table::<i32>(&filename, "/array");
+        let out = iter_table::<i32>(&filename, "/array", 5);
 
         assert!(matches!(out, Err(hdf5::Error::Internal(_))));
         assert!(out.unwrap_err().to_string().contains("expected a one-dimensional table dataset"));

@@ -59,7 +59,8 @@
 //!   the configured item shape.
 //! - [`write_chunked_array`] requires `chunk_shape` to have the same rank as
 //!   the array being written, and every chunk dimension must be nonzero.
-//! - [`iter_table`] requires a one-dimensional dataset with shape `(n_rows,)`.
+//! - [`iter_table`] requires a one-dimensional dataset with shape `(n_rows,)`
+//!   and a `batch_rows` greater than zero.
 //! - [`iter_array`] requires a non-scalar dataset and iterates over its leading
 //!   axis.
 //!
@@ -208,7 +209,8 @@
 //! ## Iterate over data
 //!
 //! Use [`iter_table`] to stream table rows and [`iter_array`] to stream array
-//! entries along the leading axis.
+//! entries along the leading axis. Pass the maximum number of rows to read per
+//! batch as the third argument to [`iter_table`].
 //!
 //! ```no_run
 //! use h5rio::{h5type, iter_array, iter_table};
@@ -220,7 +222,7 @@
 //! }
 //!
 //! # fn main() -> hdf5_metno::Result<()> {
-//! for row in iter_table::<Row>("rows.h5", "/rows")? {
+//! for row in iter_table::<Row>("rows.h5", "/rows", 1024)? {
 //!     let row = row?;
 //!     println!("row {}: {}", row.id, row.value);
 //! }
@@ -253,9 +255,10 @@
 //! size.
 //!
 //! [`iter_table`] and [`iter_array`] are lazy readers: they keep the file open
-//! and read one item per iteration. For [`iter_table`], one item is one row.
-//! For [`iter_array`], one item is one slice along the dataset's leading axis,
-//! so memory use scales with one entry rather than the full dataset.
+//! and yield items on demand. [`iter_table`] reads and buffers one batch at a
+//! time, yielding one row per iteration. [`iter_array`] reads one slice along
+//! the dataset's leading axis per iteration. Each iterator only loads part of
+//! the dataset at a time.
 //!
 //! [`write_chunked_array`] writes a fixed-size dataset with no extensible axes.
 //! All writers use Blosc/Zlib compression through `hdf5-metno`.
