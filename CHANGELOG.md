@@ -7,12 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-30
+
 ### Changed
 
-* `iter_table` now requires a positive `batch_rows` argument and yields rows
-  from one buffered batch at a time.
-* `iter_array` now requires a positive `batch_entries` argument and reads one
-  batch of leading-axis entries at a time.
+* `iter_table` and `iter_array` now read one batch at a time and continue to
+  yield one row or leading-axis array entry per iteration.
+* Both functions require a new positive third argument (`batch_rows` for
+  `iter_table` and `batch_entries` for `iter_array`). Pass `1` to keep the
+  previous one-item-per-read behavior.
 
 ## [0.3.0] - 2026-06-10
 
@@ -74,7 +77,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Added Nix development environment.
 * Added GitHub Actions workflow for building and testing the project.
 
-[Unreleased]: https://github.com/gonzaponte/h5rio/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/gonzaponte/h5rio/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/gonzaponte/h5rio/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/gonzaponte/h5rio/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/gonzaponte/h5rio/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/gonzaponte/h5rio/releases/tag/v0.1.0
