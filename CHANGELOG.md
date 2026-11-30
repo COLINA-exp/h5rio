@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * `iter_table` now requires a positive `batch_rows` argument and yields rows
   from one buffered batch at a time.
+* `iter_array` now requires a positive `batch_entries` argument and reads one
+  batch of leading-axis entries at a time.
+
 ## [0.3.0] - 2026-06-10
 
 ### Added

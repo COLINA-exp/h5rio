@@ -61,8 +61,8 @@
 //!   the array being written, and every chunk dimension must be nonzero.
 //! - [`iter_table`] requires a one-dimensional dataset with shape `(n_rows,)`
 //!   and a `batch_rows` greater than zero.
-//! - [`iter_array`] requires a non-scalar dataset and iterates over its leading
-//!   axis.
+//! - [`iter_array`] requires a non-scalar dataset and a `batch_entries`
+//!   greater than zero.
 //!
 //! Buffered writers also attempt to flush when dropped, but explicit
 //! [`TableHdf5Writer::flush`] or [`ArrayHdf5Writer::flush`] is preferred
@@ -209,8 +209,8 @@
 //! ## Iterate over data
 //!
 //! Use [`iter_table`] to stream table rows and [`iter_array`] to stream array
-//! entries along the leading axis. Pass the maximum number of rows to read per
-//! batch as the third argument to [`iter_table`].
+//! entries along the leading axis. The third argument sets the maximum number
+//! of rows or array entries to read per batch.
 //!
 //! ```no_run
 //! use h5rio::{h5type, iter_array, iter_table};
@@ -227,7 +227,7 @@
 //!     println!("row {}: {}", row.id, row.value);
 //! }
 //!
-//! for entry in iter_array::<f32>("waveforms.h5", "/waves")? {
+//! for entry in iter_array::<f32>("waveforms.h5", "/waves", 16)? {
 //!     let entry = entry?;
 //!     println!("array entry shape: {:?}", entry.shape());
 //! }
@@ -255,10 +255,9 @@
 //! size.
 //!
 //! [`iter_table`] and [`iter_array`] are lazy readers: they keep the file open
-//! and yield items on demand. [`iter_table`] reads and buffers one batch at a
-//! time, yielding one row per iteration. [`iter_array`] reads one slice along
-//! the dataset's leading axis per iteration. Each iterator only loads part of
-//! the dataset at a time.
+//! and buffer one batch at a time. [`iter_table`] yields one row per iteration.
+//! [`iter_array`] yields one slice along the dataset's leading axis per
+//! iteration.
 //!
 //! [`write_chunked_array`] writes a fixed-size dataset with no extensible axes.
 //! All writers use Blosc/Zlib compression through `hdf5-metno`.
